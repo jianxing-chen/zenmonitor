@@ -101,7 +101,7 @@ struct QuotaSnapshot {
 
 /// 余额型源（DeepSeek）的统一数据快照。
 struct BalanceSnapshot {
-    /// 头部标题，如 "DeepSeek 余额"
+    /// 头部标题，如 "DeepSeek"
     let title: String
     /// 货币符号，如 "¥" / "$"
     let currencySymbol: String
@@ -114,7 +114,7 @@ struct BalanceSnapshot {
     /// 今日用量文本（可选，含货币符号，如 "¥1.23"）。
     /// 余额型源无官方时间段用量接口时，可由本地余额差值推算。
     var todayUsageText: String? = nil
-    /// 今日用量补充说明（可选，如 "自 08:00 起"，标注统计起点）
+    /// 今日用量补充说明（可选，如 "08:00"，标注统计起点）
     var todayUsageDetail: String? = nil
 }
 

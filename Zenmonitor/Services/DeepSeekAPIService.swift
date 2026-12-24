@@ -208,7 +208,7 @@ final class DeepSeekAPIService: MonitoredSource {
         // 取第一个币种（通常 CNY）；多币种场景后续可扩展为多行展示
         let info = data.balance_infos[0]
         var snapshot = BalanceSnapshot(
-            title: "DeepSeek 余额",
+            title: "DeepSeek",
             currencySymbol: info.symbol,
             total: String(format: "%.2f", info.total),
             breakdown: [
@@ -217,10 +217,10 @@ final class DeepSeekAPIService: MonitoredSource {
             ],
             status: data.is_available ? .healthy : .suspended
         )
-        // 今日用量：本地余额差值推算，无当日采样记录时保持 nil（UI 不渲染该行）
+        // 今日用量：本地余额差值推算，无当日采样记录时保持 nil（UI 不渲染该字段）
         if let stats = usageStore.todayStats() {
             snapshot.todayUsageText = info.symbol + String(format: "%.2f", stats.usage)
-            snapshot.todayUsageDetail = "自 \(Self.hourMinuteFmt.string(from: stats.since)) 起"
+            snapshot.todayUsageDetail = Self.hourMinuteFmt.string(from: stats.since)
         }
         return snapshot
     }

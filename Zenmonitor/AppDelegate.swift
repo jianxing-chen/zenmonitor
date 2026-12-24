@@ -64,6 +64,46 @@ private extension View {
     func menuSurface() -> some View { background(MenuPalette.surface) }
 }
 
+/// NSMenu 的原生背景与 item 边界会透过非不透明的 SwiftUI 宿主层，
+/// 在顶部/底部和部分行边界画出灰色带。铺一层与窗口同色的不透明底色，
+/// 保留系统滚动箭头与阴影，同时彻底遮住这些原生绘制残线。
+private final class MenuOpaqueBackdropView: NSView {
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.isOpaque = true
+        autoresizingMask = [.width, .height]
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override var isOpaque: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        updateBackdropColor()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateBackdropColor()
+    }
+
+    private func updateBackdropColor() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        }
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.windowBackgroundColor.setFill()
+        NSBezierPath(rect: dirtyRect).fill()
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let menuContentWidth: CGFloat = 336
     /// 每个源独立的状态栏项（按 sourceID 索引），随设置开关动态创建/销毁
@@ -78,8 +118,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private var isShuttingDown = false
     private let registry = SourceRegistry.shared
     private var sizeObservers: [MenuHostingSizeObserver] = []
+    /// 当前菜单会话展示的源 ID；打开期间仅在结构不变时原地更新内容，
+    /// 避免 removeAllItems() 使 NSMenuItemViewer 失效并出现空白/残线。
+    private var displayedSourceIDs: [String] = []
     /// 下拉面板是否处于打开状态（menuWillOpen/menuDidClose 维护），
-    /// 供「打开期间数据到达后重建面板内容」判断使用
+    /// 供「打开期间数据到达后更新面板内容」判断使用
     private var isDropdownMenuOpen = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -95,7 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         // 启动全局自动刷新定时器：各源统一跟随设置面板「自动刷新间隔」
         registry.startAutoRefresh()
-        // 自动刷新 tick 完成后，面板若仍打开则同步重建内容（消除打开期间数据不更新的盲区）
+        // 自动刷新 tick 完成后，面板若仍打开则同步更新内容（消除打开期间数据不更新的盲区）
         registry.onAutoRefreshTick = { [weak self] in
             self?.rebuildMenuIfOpen()
         }
@@ -396,10 +439,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     // MARK: - 菜单构建（懒加载）
 
-    private func buildMenuItems(into menu: NSMenu) {
-        // 全局 Header：App 名 + 更新时间 + 右上角操作组。
-        let headerItem = NSMenuItem()
-        let headerView = MenuGlobalHeaderView(
+    /// 当前应展示的源：有数据的源 + 已配置但拉取失败的源；
+    /// 全部无数据时展示全部占位，顺序跟随用户设置。
+    private func menuDisplaySources() -> [any MonitoredSource] {
+        let ordered = registry.orderedSources
+        let withData = ordered.filter { $0.snapshot != nil }
+        // errored 条件已含 snapshot == nil，与 withData 天然互斥，直接拼接
+        let errored = ordered.filter { $0.snapshot == nil && $0.lastError != nil }
+        let visible = withData + errored
+        return visible.isEmpty ? ordered : visible
+    }
+
+    private func makeHeaderView() -> MenuGlobalHeaderView {
+        MenuGlobalHeaderView(
             registry: registry,
             onSettings: { [weak self] in self?.openSettings() },
             onRefresh: { [weak self] in self?.refreshData() },
@@ -407,51 +459,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             isRefreshing: registry.isAnyRefreshing,
             isShuttingDown: isShuttingDown
         )
-        let hosting = NSHostingView(rootView: headerView.frame(width: menuContentWidth))
+    }
+
+    private func makeSourceView(for source: any MonitoredSource) -> AnyView {
+        if let snapshot = source.snapshot {
+            switch snapshot {
+            case .quota(let quotaSnapshot):
+                var section = SourceQuotaSection(source: source, snapshot: quotaSnapshot)
+                // 详情展开/收起改变 SwiftUI 高度后 KVO 未必触发，
+                // 用回调延时强制重测菜单项高度，确保展开内容完整可见
+                section.onToggleDetails = { [weak self] in
+                    self?.scheduleMenuLayoutSync()
+                }
+                return AnyView(section)
+            case .balance(let balanceSnapshot):
+                return AnyView(SourceBalanceSection(source: source, snapshot: balanceSnapshot))
+            }
+        }
+
+        // 兜底：无数据时显示占位（仅当所有源都无数据时才会走到这里）
+        return AnyView(SourcePlaceholderSection(source: source))
+    }
+
+    private func buildMenuItems(into menu: NSMenu) {
+        sizeObservers.forEach { $0.stop() }
+        sizeObservers.removeAll()
+        displayedSourceIDs.removeAll()
+
+        // 全局 Header：App 名 + 更新时间 + 右上角操作组。
+        let headerItem = NSMenuItem()
+        let headerView = makeHeaderView()
+        let hosting = NSHostingView(rootView: AnyView(headerView.frame(width: menuContentWidth)))
         hosting.autoresizingMask = [.width]
         let headerSize = hosting.fittingSize
         hosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: headerSize.height)
         headerItem.view = hosting
         menu.addItem(headerItem)
 
-        // 显示有数据的源 + 已配置但拉取失败的源（后者展示错误占位块，
-        // 透传真实原因如「账号未订阅 Coding Plan」，避免用户配了 Key 却看不到任何反馈；
-        // 未配置 Key 的源均静默置空 lastError，不会出现在面板中）。
-        // 没有任何源有数据时，显示全部占位（引导用户配置）。
-        // 顺序按用户自定义的区块排序（未设置时回退注册表顺序），
-        // 菜单每次打开重建，排序变更无需重启即时生效
-        let ordered = registry.orderedSources
-        let withData = ordered.filter { $0.snapshot != nil }
-        // errored 条件已含 snapshot == nil，与 withData 天然互斥，直接拼接
-        let errored = ordered.filter { $0.snapshot == nil && $0.lastError != nil }
-        let visible = withData + errored
-        let displaySources = visible.isEmpty ? ordered : visible
-
         // 动态构建每个启用的源区块（源之间不加分隔线：
         // 各区块已有圆角卡片背景与描边，仅靠卡片自身分组，减少视觉噪音）
+        let displaySources = menuDisplaySources()
+        displayedSourceIDs = displaySources.map(\.sourceID)
+
         for source in displaySources {
             let item = NSMenuItem()
-            let view: AnyView
-
-            if let snapshot = source.snapshot {
-                switch snapshot {
-                case .quota(let quotaSnapshot):
-                    var section = SourceQuotaSection(source: source, snapshot: quotaSnapshot)
-                    // 详情展开/收起改变 SwiftUI 高度后 KVO 未必触发，
-                    // 用回调延时强制重测菜单项高度，确保展开内容完整可见
-                    section.onToggleDetails = { [weak self] in
-                        self?.scheduleMenuLayoutSync()
-                    }
-                    view = AnyView(section)
-                case .balance(let balanceSnapshot):
-                    view = AnyView(SourceBalanceSection(source: source, snapshot: balanceSnapshot))
-                }
-            } else {
-                // 兜底：无数据时显示占位（仅当所有源都无数据时才会走到这里）
-                view = AnyView(SourcePlaceholderSection(source: source))
-            }
-
-            let hosting = NSHostingView(rootView: view.frame(width: menuContentWidth))
+            let view = makeSourceView(for: source)
+            let hosting = NSHostingView(rootView: AnyView(view.frame(width: menuContentWidth)))
             hosting.autoresizingMask = [.width]
             let size = hosting.fittingSize
             hosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: size.height)
@@ -468,15 +521,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
     }
 
-    /// 面板仍处于打开状态时，用最新数据重建菜单内容。
-    /// 调用时机：手动刷新完成、打开触发的刷新完成、全局自动刷新 tick 完成。
-    /// 重建前先停掉旧 hosting 视图的尺寸观察者，避免累积泄漏
+    /// 在 NSMenu 原生滚动视图下方铺一层不透明底色，遮住透出的灰色边界与滚动区色带。
+    private func installOpaqueMenuBackdrop() {
+        guard let window = NSApp.windows.first(where: {
+            $0.isVisible && $0.level == .popUpMenu &&
+            $0.contentView?.subviews.contains(where: { $0 is NSScrollView }) == true
+        }), let content = window.contentView,
+              let scrollView = content.subviews.first(where: { $0 is NSScrollView }),
+              !content.subviews.contains(where: { $0 is MenuOpaqueBackdropView }) else { return }
+
+        let backdrop = MenuOpaqueBackdropView(frame: content.bounds)
+        content.addSubview(backdrop, positioned: .below, relativeTo: scrollView)
+    }
+
+    /// 面板仍处于打开状态时，用最新数据更新菜单内容。
+    /// NSMenu 打开期间 removeAllItems() 会重建 NSMenuItemViewer，导致其 frame
+    /// 变成 0×0 并出现空白或横向残线；因此结构不变时只原地替换 SwiftUI rootView。
+    /// 源列表增删或顺序变化时留到下次打开重建，避免破坏正在追踪的菜单项。
     private func rebuildMenuIfOpen() {
         guard isDropdownMenuOpen, !isShuttingDown else { return }
-        sizeObservers.forEach { $0.stop() }
-        sizeObservers.removeAll()
-        dropdownMenu.removeAllItems()
-        buildMenuItems(into: dropdownMenu)
+
+        if let headerHosting = dropdownMenu.items.first?.view as? NSHostingView<AnyView> {
+            headerHosting.rootView = AnyView(makeHeaderView().frame(width: menuContentWidth))
+            fitMenuHostingView(headerHosting)
+        }
+
+        let displaySources = menuDisplaySources()
+        let sourceIDs = displaySources.map(\.sourceID)
+        guard sourceIDs == displayedSourceIDs,
+              dropdownMenu.items.count == sourceIDs.count + 1 else { return }
+
+        for (index, source) in displaySources.enumerated() {
+            guard let hosting = dropdownMenu.items[index + 1].view as? NSHostingView<AnyView> else { return }
+            let view = makeSourceView(for: source)
+            hosting.rootView = AnyView(view.frame(width: menuContentWidth))
+            fitMenuHostingView(hosting)
+        }
+        dropdownMenu.update()
+    }
+
+    @MainActor
+    private func fitMenuHostingView(_ hosting: NSHostingView<AnyView>) {
+        hosting.invalidateIntrinsicContentSize()
+        let size = hosting.fittingSize
+        guard abs(size.height - hosting.frame.height) > 1 else { return }
+        hosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: size.height)
     }
 
     private func openSettings() {
@@ -541,7 +630,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             guard let self, !self.isShuttingDown else { return }
             await self.registry.refreshAll()
             self.syncStatusItems()
-            // 面板打开期间点刷新：数据到达后重建菜单内容，无需关闭重开
+            // 面板打开期间点刷新：数据到达后原地更新菜单内容，无需关闭重开
             self.rebuildMenuIfOpen()
         }
     }
@@ -554,6 +643,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.minimumWidth = menuContentWidth
         if !menu.items.isEmpty { menu.removeAllItems() }
         buildMenuItems(into: menu)
+        // 菜单窗口在 menuWillOpen 当下尚未完成挂载，下一 runloop 再铺不透明底色。
+        DispatchQueue.main.async { [weak self] in
+            self?.installOpaqueMenuBackdrop()
+        }
         // 打开时不再主动拉取：自动刷新由 SourceRegistry 全局定时器驱动（跟随「自动刷新间隔」+ 每源倍率），
         // 打开期间的数据到达由 onAutoRefreshTick → rebuildMenuIfOpen 同步；手动刷新走右上角刷新按钮
     }
@@ -563,6 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         isDropdownMenuOpen = false
         sizeObservers.forEach { $0.stop() }
         sizeObservers.removeAll()
+        displayedSourceIDs.removeAll()
         menu.removeAllItems()
     }
 
@@ -1910,7 +2004,7 @@ struct TimeMarkerTriangle: View {
 
 // MARK: - 源余额区块
 
-/// 余额型源（DeepSeek）的菜单区块：标题 + 总余额 + 明细 + 今日用量（如有）
+/// 余额型源（DeepSeek）的菜单区块：标题 + 今日用量/余额单行摘要
 struct SourceBalanceSection: View {
     let source: any MonitoredSource
     let snapshot: BalanceSnapshot
@@ -1945,60 +2039,60 @@ struct SourceBalanceSection: View {
                 }
             }
 
-            // 余额内容：今日用量（左）+ 余额（右）同行；无今日用量时保持大数字布局。
-            VStack(alignment: .leading, spacing: 6) {
-                if let usageText = snapshot.todayUsageText {
-                    // 合并行：左今日用量（含弱化的起点说明），右余额
-                    HStack(alignment: .center, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 4) {
-                                Text("今日用量")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                // 补充说明（自 HH:mm 起）：次要小字，不额外占行
-                                if let detail = snapshot.todayUsageDetail {
-                                    Text(detail)
-                                        .font(.caption2)
-                                        .foregroundStyle(.tertiary)
-                                }
-                            }
-                            // 消耗以负数呈现，与「余额减少」直觉一致
-                            Text("-\(usageText)")
-                                .font(.subheadline.weight(.medium))
-                                .monospacedDigit()
-                                .foregroundStyle(.primary)
+            // 单行摘要：今日用量（起始时间 + 金额）在左，余额在右。
+            if let usageText = snapshot.todayUsageText {
+                HStack(spacing: 8) {
+                    HStack(spacing: 4) {
+                        Text("今日用量")
+                            .font(.caption)
+                            .foregroundStyle(MenuPalette.secondary)
+
+                        if let detail = snapshot.todayUsageDetail {
+                            Text(detail)
+                                .font(.caption2.monospacedDigit())
+                                .foregroundStyle(MenuPalette.tertiary)
                         }
 
-                        Spacer()
-
-                        VStack(alignment: .trailing, spacing: 2) {
-                            Text("余额")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                                Text(snapshot.currencySymbol)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                                Text(snapshot.total)
-                                    .font(.title3.weight(.semibold))
-                                    .monospacedDigit()
-                            }
-                        }
-                    }
-                } else {
-                    // 无今日用量采样数据：保持原有大数字展示
-                    HStack(alignment: .firstTextBaseline, spacing: 4) {
-                        Text(snapshot.currencySymbol)
-                            .font(.title3.weight(.medium))
-                            .foregroundStyle(.secondary)
-                        Text(snapshot.total)
-                            .font(.title2.weight(.semibold))
+                        Text(usageText)
+                            .font(.caption.weight(.semibold))
                             .monospacedDigit()
+                            .foregroundStyle(MenuPalette.primary)
                     }
-                }
+                    .fixedSize(horizontal: true, vertical: false)
 
-                // 赠金/充值明细不再展示（实际意义不大）；breakdown 数据仍正常获取，
-                // 仅移除渲染，不影响余额计算与今日用量统计
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 4) {
+                        Text("余额")
+                            .font(.caption)
+                            .foregroundStyle(MenuPalette.secondary)
+
+                        Text(snapshot.currencySymbol + snapshot.total)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(MenuPalette.primary)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .frame(maxWidth: .infinity)
+            } else {
+                // 无今日用量采样数据时，仅保留余额摘要。
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+
+                    HStack(spacing: 4) {
+                        Text("余额")
+                            .font(.caption)
+                            .foregroundStyle(MenuPalette.secondary)
+
+                        Text(snapshot.currencySymbol + snapshot.total)
+                            .font(.caption.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(MenuPalette.primary)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+                .frame(maxWidth: .infinity)
             }
         }
         .menuCard()
