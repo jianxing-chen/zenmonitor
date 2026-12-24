@@ -39,7 +39,7 @@ struct SettingsView: View {
 
             VStack(spacing: 0) {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 6) {
                         // 源列表：按用户自定义顺序排列，直接拖拽卡片即可排序；
                         // 结果持久化到 menu_source_order，下拉面板下次打开即生效，
                         // 无需单独的排序模块
@@ -62,19 +62,19 @@ struct SettingsView: View {
                         // 通用设置（刷新间隔 + 开机启动，合并为一张卡片）
                         generalSection
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.top, 12)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 10)
+                    .padding(.bottom, 10)
                 }
 
                 Divider()
 
                 bottomBar
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
             }
         }
-        .frame(minWidth: 420, minHeight: 280)
+        .frame(minWidth: 400, minHeight: 300)
     }
 
     // MARK: - 源卡片（根据 sourceID 分发到专属配置视图）
@@ -106,55 +106,50 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - 通用设置（刷新间隔 + 开机启动合并一张卡，Divider 分隔）
+    // MARK: - 通用设置（刷新间隔 + 开机启动合并为一行）
 
     private var generalSection: some View {
-        VStack(spacing: 10) {
-            HStack {
-                Text("自动刷新间隔")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(SettingsPalette.primaryText)
-                Spacer()
-                Picker("", selection: $refreshInterval) {
-                    Text("30s").tag(30.0)
-                    Text("1m").tag(60.0)
-                    Text("2m").tag(120.0)
-                    Text("5m").tag(300.0)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 160)
-                .onChange(of: refreshInterval) { _, newValue in
-                    settings.refreshInterval = newValue
-                    // 重启全局自动刷新定时器，新间隔立即生效（各源统一跟随）
-                    registry.startAutoRefresh()
-                }
+        HStack(spacing: 12) {
+            Text("自动刷新间隔")
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(SettingsPalette.primaryText)
+
+            Picker("", selection: $refreshInterval) {
+                Text("30s").tag(30.0)
+                Text("1m").tag(60.0)
+                Text("2m").tag(120.0)
+                Text("5m").tag(300.0)
+            }
+            .pickerStyle(.segmented)
+            .frame(width: 150)
+            .controlSize(.small)
+            .onChange(of: refreshInterval) { _, newValue in
+                settings.refreshInterval = newValue
+                // 重启全局自动刷新定时器，新间隔立即生效（各源统一跟随）
+                registry.startAutoRefresh()
             }
 
             Divider()
-                .opacity(0.5)
+                .frame(height: 18)
 
-            HStack {
-                Text("登录时自动启动")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(SettingsPalette.primaryText)
-                Spacer()
-                Toggle("", isOn: $launchAtLogin)
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .onChange(of: launchAtLogin) { _, newValue in
-                        settings.launchAtLogin = newValue
-                        do {
-                            if newValue {
-                                try SMAppService.mainApp.register()
-                            } else {
-                                try SMAppService.mainApp.unregister()
-                            }
-                        } catch {
-                            // 注册/注销失败时开关状态会在下次打开设置时回读真实值，
-                            // 不弹窗打扰；错误原因可在控制台日志查看
+            Toggle("登录启动", isOn: $launchAtLogin)
+                .font(.subheadline.weight(.medium))
+                .toggleStyle(.switch)
+                .fixedSize()
+                .help("登录 macOS 时自动启动 Zenmonitor")
+                .onChange(of: launchAtLogin) { _, newValue in
+                    settings.launchAtLogin = newValue
+                    do {
+                        if newValue {
+                            try SMAppService.mainApp.register()
+                        } else {
+                            try SMAppService.mainApp.unregister()
                         }
+                    } catch {
+                        // 注册/注销失败时开关状态会在下次打开设置时回读真实值，
+                        // 不弹窗打扰；错误原因可在控制台日志查看
                     }
-            }
+                }
         }
         .settingsCard()
     }
@@ -165,9 +160,9 @@ struct SettingsView: View {
     @State private var isCheckingUpdate = false
 
     private var bottomBar: some View {
-        HStack(spacing: 12) {
-            Text("设置会自动保存，本窗口可随时关闭。")
-                .font(.subheadline)
+        HStack(spacing: 8) {
+            Label("自动保存", systemImage: "checkmark.circle")
+                .font(.caption)
                 .foregroundStyle(SettingsPalette.secondaryText)
 
             Spacer()
@@ -182,13 +177,16 @@ struct SettingsView: View {
                     Label("检查更新", systemImage: "arrow.down.circle")
                 }
             }
-            .buttonStyle(SettingsProminentButtonStyle())
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(isCheckingUpdate)
 
             Button("完成") {
                 NSApp.keyWindow?.close()
             }
-            .buttonStyle(SettingsProminentButtonStyle())
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+            .keyboardShortcut(.defaultAction)
         }
     }
 
@@ -280,13 +278,13 @@ struct ZenmuxSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 域名选择（透明底 Logo，与下拉面板共用 PanelLogo）
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if let logo = PanelLogo.zenmux {
                     Image(nsImage: logo)
                         .resizable()
-                        .frame(width: 26, height: 26)
+                        .frame(width: 22, height: 22)
                 }
                 Text("Zenmux")
                     .font(.headline)
@@ -301,6 +299,7 @@ struct ZenmuxSourceCard: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .fixedSize()
+                .controlSize(.small)
                 .onChange(of: apiDomain) { _, newValue in
                     settings.apiDomain = newValue
                     apiService.settingsDidChange(forceFetch: true)
@@ -310,7 +309,7 @@ struct ZenmuxSourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 Zenmux Management API Key", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -393,13 +392,13 @@ struct DeepSeekSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("DeepSeekLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("DeepSeek")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -410,7 +409,7 @@ struct DeepSeekSourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 DeepSeek API Key（sk-...）", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -488,9 +487,9 @@ struct KimiSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("KimiLogo")
                     .resizable()
                     .scaledToFit()
@@ -505,7 +504,7 @@ struct KimiSourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 Kimi Code API Key（sk-kimi-...）", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -587,9 +586,9 @@ struct ZhipuSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 平台选择（与 Zenmux 域名选择器同布局）
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("ZhipuLogo")
                     .resizable()
                     .scaledToFit()
@@ -609,6 +608,7 @@ struct ZhipuSourceCard: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .fixedSize()
+                .controlSize(.small)
                 .onChange(of: region) { _, newValue in
                     settings.zhipuRegion = newValue
                     // 切换平台：立即清空内存数据与旧平台缓存（旧平台配额对新平台无意义），
@@ -623,7 +623,7 @@ struct ZhipuSourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入智谱 Coding Plan API Key", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -723,13 +723,13 @@ struct VolcanoArkSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("VolcanoArkLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("火山方舟")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -744,7 +744,7 @@ struct VolcanoArkSourceCard: View {
                 .keyFieldStyle()
 
             // SecretKey 输入 + 保存/删除按钮
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 SecretKey（SK）", text: $secretKeyInput)
                     .keyFieldStyle()
 
@@ -819,16 +819,16 @@ struct GenericSourceCard: View {
     let source: any MonitoredSource
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
                 if let logoName = source.logoImageName {
                     Image(logoName)
                         .resizable()
-                        .frame(width: 28, height: 28)
+                        .frame(width: 22, height: 22)
                 } else {
                     Image(systemName: "app.fill")
                         .resizable()
-                        .frame(width: 28, height: 28)
+                        .frame(width: 22, height: 22)
                         .foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -899,6 +899,7 @@ private struct SourceCardFooter: View {
                     .foregroundStyle(SettingsPalette.secondaryText)
             }
             .help(consoleHint)
+            .accessibilityLabel(consoleHint)
 
             badge
         }
@@ -912,23 +913,14 @@ private struct StatusBadge: View {
     let tint: Color
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 4) {
             Image(systemName: icon)
                 .font(.system(size: 11, weight: .bold))
             Text(title)
                 .font(.caption.weight(.semibold))
         }
         .foregroundStyle(tint)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(
-            Capsule(style: .continuous)
-                .fill(SettingsPalette.fill)
-        )
-        .overlay(
-            Capsule(style: .continuous)
-                .stroke(SettingsPalette.border, lineWidth: 1)
-        )
+        .padding(.vertical, 2)
     }
 }
 
@@ -946,11 +938,12 @@ private struct StatusBarToggle: View {
 
     var body: some View {
         Toggle(isOn: $isOn) {
-            Text("在菜单栏显示")
+            Text("菜单栏")
                 .font(.subheadline.weight(.medium))
                 .foregroundStyle(SettingsPalette.primaryText)
         }
         .toggleStyle(.switch)
+        .help("在菜单栏显示此源")
         .onChange(of: isOn) { _, newValue in
             settings.setStatusBarEnabled(newValue, for: sourceID)
             NotificationCenter.default.post(name: .statusBarSettingsChanged, object: nil)
@@ -976,13 +969,13 @@ struct TavilySourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 刷新倍率选择器
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("TavilyLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("Tavily")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -993,7 +986,7 @@ struct TavilySourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 Tavily API Key（tvly-...）", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -1070,13 +1063,13 @@ struct OpenCodeSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 刷新倍率选择器（纵向构图，尺寸与 Zenmux 一致）
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("OpenCodeLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("OpenCode Go")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -1087,7 +1080,7 @@ struct OpenCodeSourceCard: View {
             }
 
             // API Key 输入
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 OpenCode Go API Key", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -1176,13 +1169,13 @@ private struct StepFunSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 刷新倍率选择器（纵向构图，尺寸与其他源一致）
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("StepFunLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("StepFun Step Plan")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -1198,6 +1191,7 @@ private struct StepFunSourceCard: View {
                 .pickerStyle(.menu)
                 .labelsHidden()
                 .fixedSize()
+                .controlSize(.small)
                 .onChange(of: region) { _, newValue in
                     settings.stepfunRegion = newValue
                     // 旧站点的额度数据对新站点无意义：先清空内存与缓存，
@@ -1212,7 +1206,7 @@ private struct StepFunSourceCard: View {
             }
 
             // API Key 输入（与推理接口共用同一把 Key）
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 Step Plan API Key", text: $apiKeyInput)
                     .keyFieldStyle()
 
@@ -1321,13 +1315,13 @@ private struct QianwenSourceCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             // 头部：Logo + 标题 + 刷新倍率
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Image("QianwenLogo")
                     .resizable()
                     .scaledToFit()
-                    .frame(width: 26, height: 26)
+                    .frame(width: 22, height: 22)
                 Text("千问 Token Plan")
                     .font(.headline)
                     .foregroundStyle(SettingsPalette.primaryText)
@@ -1342,7 +1336,7 @@ private struct QianwenSourceCard: View {
                 .keyFieldStyle()
 
             // SecretKey 输入 + 保存/删除按钮
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 SecureField("请输入 SecretKey（SK）", text: $secretKeyInput)
                     .keyFieldStyle()
 
@@ -1426,12 +1420,15 @@ private struct RefreshMultiplierPicker: View {
     var body: some View {
         Picker("", selection: $multiplier) {
             ForEach(SettingsManager.allowedRefreshMultipliers, id: \.self) { value in
-                Text("间隔 ×\(value)").tag(value)
+                Text("×\(value)").tag(value)
             }
         }
         .pickerStyle(.menu)
         .labelsHidden()
-        .frame(width: 76)
+        .frame(width: 52)
+        .controlSize(.small)
+        .help("自动刷新倍率：实际周期 = 全局间隔 × \(multiplier)")
+        .accessibilityLabel("刷新倍率 ×\(multiplier)")
         .onChange(of: multiplier) { _, newValue in
             settings.setRefreshMultiplier(newValue, for: sourceID)
         }
@@ -1443,39 +1440,40 @@ private struct RefreshMultiplierPicker: View {
 private enum SettingsPalette {
     static let primaryText = Color(nsColor: .labelColor)
     static let secondaryText = Color(nsColor: .secondaryLabelColor)
-    /// 与下拉面板统一：primary 透明度随明暗模式自适应
-    /// （原白色透明度写法在浅色模式下几乎不可见）
-    static let fill = Color.primary.opacity(0.06)
-    static let fieldFill = Color.primary.opacity(0.05)
-    static let border = Color.primary.opacity(0.12)
+    static let cardBackground = Color(nsColor: .controlBackgroundColor)
+    static let fieldBackground = Color(nsColor: .textBackgroundColor)
+    static let border = Color(nsColor: .separatorColor)
 }
 
-/// 卡片容器：统一所有设置卡片的内边距、磨砂背景与描边
+/// 卡片容器：Sequoia 风格的不透明分组底面，仅用细分隔线界定范围。
 private struct SettingsCardModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .padding(12)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .padding(10)
+            .background(
+                SettingsPalette.cardBackground,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(SettingsPalette.border, lineWidth: 1)
             )
     }
 }
 
-/// API Key 输入框统一样式
+/// API Key 输入框统一样式：不透明原生文本底色 + 细分隔线。
 private struct KeyFieldModifier: ViewModifier {
     func body(content: Content) -> some View {
         content
             .textFieldStyle(.plain)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(SettingsPalette.fieldFill)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(SettingsPalette.fieldBackground)
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .stroke(SettingsPalette.border, lineWidth: 1)
             )
             .font(.callout)
@@ -1492,19 +1490,16 @@ private struct SettingsProminentButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(isEnabled ? .white : .secondary)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 7)
-            .frame(minHeight: 30)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(isEnabled ? .white : SettingsPalette.secondaryText)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 5)
+            .frame(minHeight: 28)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(isEnabled
-                        ? (configuration.isPressed ? Color.primary.opacity(0.65) : Color.primary.opacity(0.78))
-                        : Color.primary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isEnabled ? Color.accentColor : SettingsPalette.cardBackground)
             )
-            .opacity(isEnabled ? 1 : 0.5)
-            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }
 

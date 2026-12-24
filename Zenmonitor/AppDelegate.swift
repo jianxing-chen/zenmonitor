@@ -30,6 +30,40 @@ enum UsagePalette {
     }
 }
 
+// MARK: - 下拉面板语义色（与设置界面对齐）
+
+enum MenuPalette {
+    static let surface = Color(nsColor: .windowBackgroundColor)
+    static let card = Color(nsColor: .controlBackgroundColor)
+    static let border = Color(nsColor: .separatorColor)
+    static let primary = Color(nsColor: .labelColor)
+    static let secondary = Color(nsColor: .secondaryLabelColor)
+    static let tertiary = Color(nsColor: .tertiaryLabelColor)
+}
+
+/// 每个源只保留一张不透明卡片，内部不再叠加半透明小卡。
+private struct MenuCardModifier: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(10)
+            .background(
+                MenuPalette.card,
+                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .stroke(MenuPalette.border, lineWidth: 1)
+            )
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+    }
+}
+
+private extension View {
+    func menuCard() -> some View { modifier(MenuCardModifier()) }
+    func menuSurface() -> some View { background(MenuPalette.surface) }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private let menuContentWidth: CGFloat = 336
     /// 每个源独立的状态栏项（按 sourceID 索引），随设置开关动态创建/销毁
@@ -367,6 +401,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         let headerItem = NSMenuItem()
         let headerView = MenuGlobalHeaderView(registry: registry)
         let hosting = NSHostingView(rootView: headerView.frame(width: menuContentWidth))
+        hosting.autoresizingMask = [.width]
         let headerSize = hosting.fittingSize
         hosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: headerSize.height)
         headerItem.view = hosting
@@ -410,6 +445,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             }
 
             let hosting = NSHostingView(rootView: view.frame(width: menuContentWidth))
+            hosting.autoresizingMask = [.width]
             let size = hosting.fittingSize
             hosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: size.height)
             item.view = hosting
@@ -424,9 +460,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             observer.start()
         }
 
-        menu.addItem(.separator())
-
-        // 底部操作行
+        // 底部操作行自带顶部细分隔线，避免系统 separator item 透出菜单材质。
         let actionItem = NSMenuItem()
         let actionView = MenuActionRow(
             onSettings: { [weak self] in self?.openSettings() },
@@ -437,6 +471,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             isShuttingDown: isShuttingDown
         )
         let actionHosting = NSHostingView(rootView: actionView.frame(width: menuContentWidth))
+        actionHosting.autoresizingMask = [.width]
         let actionSize = actionHosting.fittingSize
         actionHosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: actionSize.height)
         actionItem.view = actionHosting
@@ -467,7 +502,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             )
             win.title = "Zenmonitor 设置"
             win.contentView = hosting
-            win.minSize = NSSize(width: 420, height: 300)
+            win.minSize = NSSize(width: 400, height: 300)
             win.isReleasedWhenClosed = false
             win.delegate = self
             settingsWindow = win
@@ -482,12 +517,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     /// 设置窗口固定宽度（高度随内容自适应）
-    private static let settingsWindowWidth: CGFloat = 460
+    private static let settingsWindowWidth: CGFloat = 440
 
     /// 设置窗口宿主视图缓存：每次打开时按内容重算窗口高度
     private var settingsHostingView: NSHostingView<SettingsView>?
 
-    /// 按内容理想高度自适应设置窗口：夹在 [320, min(760, 屏幕可用高度-60)] 区间，
+    /// 按内容理想高度自适应设置窗口：夹在 [320, min(720, 屏幕可用高度-60)] 区间，
     /// 内容多时不截断（超出上限由内部 ScrollView 承担滚动），内容少时无大片空白；
     /// 调整时保持窗口顶边不动，向下扩展
     private func fitSettingsWindowToContent() {
@@ -496,7 +531,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         hosting.frame = NSRect(x: 0, y: 0, width: Self.settingsWindowWidth,
                                height: max(hosting.frame.height, 1))
         let screenLimit = (win.screen ?? NSScreen.main).map { $0.visibleFrame.height - 60 } ?? 760
-        let target = min(max(hosting.fittingSize.height, 320), min(760, screenLimit))
+        let target = min(max(hosting.fittingSize.height, 320), min(720, screenLimit))
         guard abs(win.frame.height - target) > 4 else { return }
         var frame = win.frame
         frame.origin.y -= target - frame.height
@@ -526,6 +561,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     func menuWillOpen(_ menu: NSMenu) {
         guard !isShuttingDown else { return }
         isDropdownMenuOpen = true
+        menu.minimumWidth = menuContentWidth
         if !menu.items.isEmpty { menu.removeAllItems() }
         buildMenuItems(into: menu)
         // 打开时不再主动拉取：自动刷新由 SourceRegistry 全局定时器驱动（跟随「自动刷新间隔」+ 每源倍率），
@@ -1468,7 +1504,7 @@ struct MenuGlobalHeaderView: View {
     let registry: SourceRegistry
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .center, spacing: 8) {
             // 左侧：App 名 + 更新时间（合并为一行）
             HStack(spacing: 6) {
                 Text("Zenmonitor")
@@ -1483,7 +1519,7 @@ struct MenuGlobalHeaderView: View {
             Spacer(minLength: 8)
 
             // 右侧：操作按钮组
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 // 主源（Zenmux）的暂停/继续按钮
                 if let zenmux = registry.sources.first(where: { $0.sourceID == "zenmux" }) as? ZenmuxAPIService {
                     Button {
@@ -1503,8 +1539,9 @@ struct MenuGlobalHeaderView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .menuSurface()
     }
 
     private func relativeTime(_ date: Date) -> String {
@@ -1601,13 +1638,11 @@ struct SourceQuotaSection: View {
                     .accessibilityLabel(expanded ? "收起详情" : "展开详情")
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
 
             // 配额窗口列表（5h / 7d / ...）；折叠时隐藏 flows/USD 文本，
             // 保留进度条/百分比/重置时间；本列表是收尾元素时（无指标卡或折叠态）
             // 保留底部间距，避免内层卡片与外框底边贴齐产生双层边框叠压
-            VStack(spacing: 10) {
+            VStack(spacing: 6) {
                 ForEach(Array(snapshot.windows.enumerated()), id: \.offset) { _, window in
                     QuotaRow(
                         label: window.label,
@@ -1623,55 +1658,66 @@ struct SourceQuotaSection: View {
                     )
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.bottom, (snapshot.extraMetrics.isEmpty || !showDetails) ? 10 : 0)
 
-            // 补充指标卡片（月度上限 / 汇率）；折叠时隐藏
+            // 补充指标（月度上限 / 汇率 / 数据完整性）；去卡片化，保留全部字段。
             if !snapshot.extraMetrics.isEmpty && showDetails {
-                HStack(spacing: 10) {
-                    ForEach(Array(snapshot.extraMetrics.enumerated()), id: \.offset) { _, metric in
-                        compactMetricCard(
-                            title: metric.title,
-                            value: metric.value,
-                            detail: metric.detail,
-                            icon: metric.icon,
-                            tint: metric.tint
-                        )
+                if snapshot.extraMetrics.count == 1, let metric = snapshot.extraMetrics.first {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Label(metric.title, systemImage: metric.icon)
+                                .font(.caption)
+                                .foregroundStyle(metric.tint)
+                            Spacer(minLength: 8)
+                            Text(metric.value)
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(MenuPalette.primary)
+                        }
+                        if !metric.detail.isEmpty {
+                            Text(metric.detail)
+                                .font(.caption2)
+                                .foregroundStyle(MenuPalette.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(Array(snapshot.extraMetrics.enumerated()), id: \.offset) { index, metric in
+                            compactMetricCard(
+                                title: metric.title,
+                                value: metric.value,
+                                detail: metric.detail,
+                                icon: metric.icon,
+                                tint: metric.tint
+                            )
+                            if index < snapshot.extraMetrics.count - 1 {
+                                Divider()
+                                    .frame(height: 30)
+                            }
+                        }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.bottom, 10)
             }
         }
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.06))  // 主源用深色背景
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .menuCard()
+        .menuSurface()
     }
 
     private func compactMetricCard(title: String, value: String, detail: String, icon: String, tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 2) {
             Label(title, systemImage: icon)
                 .font(.caption)
                 .foregroundStyle(tint)
             Text(value)
                 .font(.subheadline.weight(.semibold))
-            Text(detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(MenuPalette.primary)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.caption2)
+                    .foregroundStyle(MenuPalette.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
     }
 }
 
@@ -1694,94 +1740,84 @@ struct QuotaRow: View {
     var percentText: String? = nil
 
     var body: some View {
-        VStack(spacing: 6) {
-            // 紧凑结构：标签 · 重置时间（左）| 百分比（右）
-            HStack(spacing: 6) {
-                HStack(spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
+            // 单行额度矩阵：标签 | 重置时间 | 进度条 | 百分比。
+            // 所有源共享固定列宽，视觉节奏一致，同时把每行高度压到最低。
+            HStack(alignment: .center, spacing: 8) {
+                HStack(spacing: 4) {
                     Image(systemName: icon)
-                        .font(.subheadline.weight(.medium))
+                        .font(.system(size: 11, weight: .medium))
                     Text(label)
-                        .font(.subheadline.weight(.medium))
-                    // 重置时间：点分隔紧随标签，如 "Sun 08/17 03:00"
-                    if let reset = resetsAt {
-                        Text("· \(formatReset(reset))")
-                            .font(.caption)
-                            .monospacedDigit()
-                            .foregroundStyle(.tertiary)
+                        .font(.caption.weight(.semibold))
+                }
+                .foregroundStyle(MenuPalette.secondary)
+                .frame(width: 48, alignment: .leading)
+
+                Text(resetsAt.map(formatReset) ?? "")
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(MenuPalette.tertiary)
+                    .frame(width: 66, alignment: .leading)
+
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 3)
+                            .fill(MenuPalette.border)
+                            .frame(height: 6)
+
+                        if let proj = projectedPct {
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(UsagePalette.color(for: proj).opacity(0.22))
+                                .frame(width: max(0, geo.size.width * proj), height: 6)
+                        }
+
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(progressColor)
+                            .frame(width: max(0, geo.size.width * pct), height: 6)
+                    }
+                    .overlay(alignment: .topLeading) {
+                        if let reset = resetsAt {
+                            TimeMarkerTriangle(
+                                resetsAt: reset,
+                                windowDuration: windowDuration,
+                                color: progressColor,
+                                trackWidth: geo.size.width
+                            )
+                            .frame(height: 5)
+                            .offset(y: 6)
+                        }
                     }
                 }
-                .foregroundStyle(.secondary)
-                Spacer()
-                // 有消耗但不足 1% 时显示 <1%，避免取整为 0% 的误导（Kimi 端点为 1% 粒度）
+                .frame(height: 6)
+
                 Text(percentText ?? percentDisplay)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.caption.weight(.semibold))
                     .monospacedDigit()
                     .foregroundStyle(progressColor)
+                    .frame(width: 56, alignment: .trailing)
             }
 
-            // 进度条 + 时间三角形：三角形覆盖在进度条下方但不占空间，
-            // 整体高度始终 8pt（与 5h 行一致），三角形用 offset 溢出到进度条外。
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    // 底层：轨道
-                    RoundedRectangle(cornerRadius: 4)
-                        .fill(Color.primary.opacity(0.10))
-                        .frame(height: 8)
-                    // 预测阴影：上游窗口用满后本窗口将达到的位置（半透明，露出主条右侧部分）
-                    // 颜色按预测值判档，提前预警（预测进入中/高档时阴影变橙/红）
-                    if let proj = projectedPct {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(UsagePalette.color(for: proj).opacity(0.22))
-                            .frame(width: max(0, geo.size.width * proj), height: 8)
-                    }
-                    // 主条：当前实际用量（盖在阴影上）
-                    RoundedRectangle(cornerRadius: 2)
-                        .fill(progressColor)
-                        .frame(width: max(0, geo.size.width * pct), height: 8)
-                }
-            }
-            .frame(height: 8)
-            // 时间进度三角形：紧贴进度条底部溢出显示，不占据布局空间
-            .overlay(alignment: .topLeading) {
-                if let reset = resetsAt {
-                    GeometryReader { geo in
-                        TimeMarkerTriangle(resetsAt: reset, windowDuration: windowDuration, color: progressColor, trackWidth: geo.size.width)
-                            .frame(height: 5)
-                            .offset(y: 8)
-                    }
-                }
-            }
-
-            // 明细行（flows / USD）：仅展开且有 USD 明细时渲染（Zenmux 展开态）；
-            // 折叠态与 Kimi（无 USD 明细且 usedText 是与右侧重复的百分比）
-            // 都不渲染此行，高度自然压缩
+            // flows / USD 仅在展开且有明细时作为第二行出现。
             if showDetails, let usdText = usedUSDText {
                 HStack {
                     Text(usedText)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MenuPalette.secondary)
                     Spacer()
                     Text(usdText)
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(MenuPalette.tertiary)
                 }
+                .padding(.top, 2)
             }
         }
-        // 去掉独立描边、收缩内边距：区块卡片内的子行仅保留浅色底，
-        // 降低嵌套层级的视觉重量
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Color.primary.opacity(0.04))
-        )
+        .padding(.vertical, 2)
     }
 
-    /// 重置时间格式：英文星期缩写 + 日期 + 时间（如 "Sun 08/17 03:00"），
-    /// 固定 en_US_POSIX locale，避免系统中文区域输出「周日」
+    /// 重置时间保留日期与时刻，去掉可由日期推导的星期缩写。
     private static let resetFmt: DateFormatter = {
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
-        f.dateFormat = "EEE MM/dd HH:mm"
+        f.dateFormat = "MM/dd HH:mm"
         return f
     }()
 
@@ -1851,7 +1887,7 @@ struct SourceBalanceSection: View {
                 if let logoName = source.logoImageName {
                     Image(logoName)
                         .resizable()
-                        .frame(width: 24, height: 24)
+                        .frame(width: 20, height: 20)
                 }
 
                 // 名称
@@ -1872,13 +1908,9 @@ struct SourceBalanceSection: View {
                     }
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
 
             // 余额内容：今日用量（左）+ 余额（右）同行；无今日用量时保持大数字布局。
-            // 包裹与 QuotaRow 同规格的内层小框（圆角 10 + 浅色填充），
-            // 与配额型源的进度条行视觉统一；仅此一层，不与外层卡片叠加背景/描边
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let usageText = snapshot.todayUsageText {
                     // 合并行：左今日用量（含弱化的起点说明），右余额
                     HStack(alignment: .center, spacing: 8) {
@@ -1932,24 +1964,9 @@ struct SourceBalanceSection: View {
                 // 赠金/充值明细不再展示（实际意义不大）；breakdown 数据仍正常获取，
                 // 仅移除渲染，不影响余额计算与今日用量统计
             }
-            .padding(10)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.04))
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 10)
         }
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.06))  // 与配额区块同规格，风格统一
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.primary.opacity(0.12), lineWidth: 1)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .menuCard()
+        .menuSurface()
     }
 }
 
@@ -1960,51 +1977,41 @@ struct SourcePlaceholderSection: View {
     let source: any MonitoredSource
 
     var body: some View {
-        VStack(spacing: 10) {
-            // 图标
+        HStack(alignment: .center, spacing: 8) {
             Image(systemName: source.logoImageName != nil ? "exclamationmark.circle" : "questionmark.circle")
-                .font(.system(size: 24))
-                .foregroundStyle(.secondary)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(MenuPalette.secondary)
+                .frame(width: 20)
 
-            // 标题
-            Text(source.displayName)
-                .font(.subheadline.weight(.medium))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(source.displayName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(MenuPalette.primary)
 
-            // 状态/错误/引导
-            if source.isRefreshing {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 16, height: 16)
-            } else if let err = source.lastError {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(UsagePalette.high)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2)
-            } else {
-                VStack(spacing: 4) {
-                    Text("未配置 API Key")
+                if source.isRefreshing {
+                    HStack(spacing: 5) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text("刷新中")
+                            .font(.caption)
+                            .foregroundStyle(MenuPalette.secondary)
+                    }
+                } else if let err = source.lastError {
+                    Text(err)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Text("前往设置添加")
+                        .foregroundStyle(UsagePalette.high)
+                        .lineLimit(2)
+                } else {
+                    Text("未配置 API Key · 前往设置添加")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(MenuPalette.secondary)
                 }
             }
+
+            Spacer(minLength: 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .padding(.horizontal, 12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.primary.opacity(0.02))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-        )
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .menuCard()
+        .menuSurface()
     }
 }
 
@@ -2019,16 +2026,13 @@ struct MenuActionRow: View {
     let isShuttingDown: Bool
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 6) {
             actionButton(
-                icon: "gearshape.fill",
+                icon: "gearshape",
                 label: "设置",
                 action: onSettings,
                 disabled: isShuttingDown
             )
-
-            Divider()
-                .frame(height: 16)
 
             actionButton(
                 icon: "arrow.clockwise",
@@ -2037,9 +2041,6 @@ struct MenuActionRow: View {
                 disabled: isRefreshing || isShuttingDown
             )
 
-            Divider()
-                .frame(height: 16)
-
             actionButton(
                 icon: "power",
                 label: "退出",
@@ -2047,25 +2048,30 @@ struct MenuActionRow: View {
                 disabled: false
             )
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 10)
         .padding(.vertical, 6)
+        .menuSurface()
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(MenuPalette.border)
+                .frame(height: 1)
+        }
     }
 
     private func actionButton(icon: String, label: String, action: @escaping () -> Void, disabled: Bool) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(height: 16)
-                Text(label)
-                    .font(.system(size: 9, weight: .medium))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
-            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+            Label(label, systemImage: icon)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(disabled ? MenuPalette.tertiary : MenuPalette.primary)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MenuPalette.card)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        .foregroundStyle(disabled ? .tertiary : .secondary)
         .disabled(disabled)
         .accessibilityLabel(label)
     }

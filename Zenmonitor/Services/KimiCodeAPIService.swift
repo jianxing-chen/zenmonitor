@@ -5,11 +5,13 @@
 //  Kimi Code 订阅配额查询 API 客户端
 //  接口：GET https://api.kimi.com/coding/v1/usages
 //
-//  说明：该端点未收录于官方文档，但与推理接口同域名、同 Key（sk-kimi-）鉴权，
-//  返回 5 小时滚动频控与 7 天周额度两个配额窗口。响应字段可能有漂移，
-//  解析由 KimiUsageParser 做防御式兼容。
+//  说明：该端点未收录于官方文档，但与推理接口同域名、同 Key（sk-kimi-）鉴权。
+//  当前返回 5 小时滚动频控、可选 7 天周额度与月度共享池；个人套餐已取消周限额，
+//  因此 7D 仅在接口实际返回时展示。响应字段可能有漂移，解析由
+//  KimiUsageParser 做新 schema 优先、旧 schema 兼容的防御式处理。
 //
-//  设计：与 DeepSeek 一致，「菜单打开时拉取」策略，不做后台轮询。
+//  设计：由 SourceRegistry 全局定时器按「全局间隔 × 每源倍率」驱动，
+//  打开菜单不额外发起请求。
 //
 
 import Foundation
@@ -49,6 +51,8 @@ final class KimiCodeAPIService: MonitoredSource {
     private let usagesURL = URL(string: "https://api.kimi.com/coding/v1/usages")!
     private let cacheKey = "kimi_cached_usages"
     private let cacheUpdatedKey = "kimi_cached_updated"
+    private let cacheVersionKey = "kimi_cached_schema_version"
+    private let cacheSchemaVersion = 2
 
     /// 最近一次成功解析的配额窗口
     private(set) var windows: [KimiQuotaWindow] = []
@@ -85,6 +89,11 @@ final class KimiCodeAPIService: MonitoredSource {
     // MARK: - 缓存恢复/保存（存原始响应，解析逻辑升级后仍可复用旧缓存）
 
     private func restoreCachedUsages() {
+        // 旧缓存可能只有 5H+7D 快照；schema 升级后先失效，避免残留假周窗口。
+        guard UserDefaults.standard.integer(forKey: cacheVersionKey) == cacheSchemaVersion else {
+            clearCachedUsages()
+            return
+        }
         guard let data = UserDefaults.standard.data(forKey: cacheKey),
               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         let parsed = KimiUsageParser.parse(body: json)
@@ -97,6 +106,13 @@ final class KimiCodeAPIService: MonitoredSource {
     private func saveCachedUsages(_ raw: Data) {
         UserDefaults.standard.set(raw, forKey: cacheKey)
         UserDefaults.standard.set(lastUpdated, forKey: cacheUpdatedKey)
+        UserDefaults.standard.set(cacheSchemaVersion, forKey: cacheVersionKey)
+    }
+
+    private func clearCachedUsages() {
+        UserDefaults.standard.removeObject(forKey: cacheKey)
+        UserDefaults.standard.removeObject(forKey: cacheUpdatedKey)
+        UserDefaults.standard.removeObject(forKey: cacheVersionKey)
     }
 
     /// Key 已删除/未配置：清空数据与缓存。
@@ -106,8 +122,7 @@ final class KimiCodeAPIService: MonitoredSource {
         guard !windows.isEmpty || lastError != nil || lastUpdated != nil || snapshot != nil else { return }
         windows = []
         snapshot = nil
-        UserDefaults.standard.removeObject(forKey: cacheKey)
-        UserDefaults.standard.removeObject(forKey: cacheUpdatedKey)
+        clearCachedUsages()
         lastError = nil
         lastUpdated = nil
         notifyStateChange()
@@ -194,36 +209,62 @@ final class KimiCodeAPIService: MonitoredSource {
     }
 
     private func makeWindowData(_ window: KimiQuotaWindow) -> QuotaWindowData {
-        let isSession = window.kind == .session
-        // /coding/v1/usages 端点为整数粒度（limit=100 单位，最小步进 1%），
-        // 不足 1% 的消耗会被服务端取整为 0：优先展示绝对单位数（不受取整误导），
-        // 有消耗但不足 1% 时标注 <1%
+        let id: String
+        let label: String
+        let icon: String
+        let defaultDuration: TimeInterval
+        switch window.kind {
+        case .session:
+            id = "5h"
+            label = "5H"
+            icon = "clock"
+            defaultDuration = 5 * 3600
+        case .weekly:
+            id = "7d"
+            label = "7D"
+            icon = "calendar"
+            defaultDuration = 7 * 24 * 3600
+        case .monthly:
+            id = "1m"
+            label = "1M"
+            icon = "calendar"
+            defaultDuration = 30 * 24 * 3600
+        }
+
+        // 旧接口为整数粒度（limit=100 单位，最小步进 1%）：优先展示绝对单位数。
+        // 新接口只有 used_ratio，月度窗口保留一位小数，避免把 44.69% 强行显示成 45%。
         let usedText: String
         if let used = window.used, let limit = window.limit, limit > 0 {
             let base = "已用 \(formatNum(used))/\(formatNum(limit)) 单位"
             usedText = (used > 0 && used < 1) ? base + "（<1%）" : base
+        } else if window.kind == .monthly {
+            usedText = String(format: "已用 %.1f%%", window.usedPercent)
         } else if window.usedPercent > 0 && window.usedPercent < 1 {
             usedText = "已用 <1%"
         } else {
             usedText = String(format: "已用 %.0f%%", window.usedPercent)
         }
+
+        let duration = window.windowDuration ?? defaultDuration
+        let percentText = window.kind == .monthly
+            ? String(format: "%.1f%%", window.usedPercent)
+            : String(format: "%.0f%%", window.usedPercent)
         return QuotaWindowData(
-            id: isSession ? "5h" : "7d",
-            label: isSession ? "5H" : "7D",
-            icon: isSession ? "clock" : "calendar",
+            id: id,
+            label: label,
+            icon: icon,
             pct: min(max(window.usedPercent / 100, 0), 1),
             usedText: usedText,
             usedUSDText: nil,
-            resetsAt: window.resetsAt,
-            windowDuration: window.windowDuration ?? (isSession ? 5 * 3600 : 7 * 24 * 3600),
+            resetsAt: duration > 0 ? window.resetsAt : nil,
+            windowDuration: duration,
             projectedPct: nil,
-            // 整数粒度源（limit=100 整数单位）：百分比恒为整数，
-            // 直接显示整数格式（"25%"），避免 "25.00%" 的伪精度
-            percentText: String(format: "%.0f%%", window.usedPercent)
+            percentText: percentText
         )
     }
 
-    /// 三档精简：仅 5H 窗口打满（硬频控真实生效）才标已暂停；用量水位由进度条颜色表达
+    /// 任一实际返回的窗口耗尽都会限制 Kimi Code：5H 是滚动频控，月度是共享池，
+    /// 企业套餐若返回 7D 则同样参与判断。
     private func mapStatus(_ maxPercent: Double) -> StatusIndicator {
         maxPercent >= 100 ? .suspended : .healthy
     }
