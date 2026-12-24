@@ -397,9 +397,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     // MARK: - 菜单构建（懒加载）
 
     private func buildMenuItems(into menu: NSMenu) {
-        // 全局 Header：App 名 + 全局操作（暂停/刷新）
+        // 全局 Header：App 名 + 更新时间 + 右上角操作组。
         let headerItem = NSMenuItem()
-        let headerView = MenuGlobalHeaderView(registry: registry)
+        let headerView = MenuGlobalHeaderView(
+            registry: registry,
+            onSettings: { [weak self] in self?.openSettings() },
+            onRefresh: { [weak self] in self?.refreshData() },
+            onQuit: { [weak self] in self?.quitApp() },
+            isRefreshing: registry.isAnyRefreshing,
+            isShuttingDown: isShuttingDown
+        )
         let hosting = NSHostingView(rootView: headerView.frame(width: menuContentWidth))
         hosting.autoresizingMask = [.width]
         let headerSize = hosting.fittingSize
@@ -459,23 +466,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             sizeObservers.append(observer)
             observer.start()
         }
-
-        // 底部操作行自带顶部细分隔线，避免系统 separator item 透出菜单材质。
-        let actionItem = NSMenuItem()
-        let actionView = MenuActionRow(
-            onSettings: { [weak self] in self?.openSettings() },
-            onRefresh: { [weak self] in self?.refreshData() },
-            onQuit: { [weak self] in self?.quitApp() },
-            isRefreshing: registry.isAnyRefreshing,
-            hasAPIKey: true,  // 多源场景下，任一源有数据即可刷新；DeepSeek 未配置时静默跳过
-            isShuttingDown: isShuttingDown
-        )
-        let actionHosting = NSHostingView(rootView: actionView.frame(width: menuContentWidth))
-        actionHosting.autoresizingMask = [.width]
-        let actionSize = actionHosting.fittingSize
-        actionHosting.frame = NSRect(x: 0, y: 0, width: menuContentWidth, height: actionSize.height)
-        actionItem.view = actionHosting
-        menu.addItem(actionItem)
     }
 
     /// 面板仍处于打开状态时，用最新数据重建菜单内容。
@@ -565,7 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         if !menu.items.isEmpty { menu.removeAllItems() }
         buildMenuItems(into: menu)
         // 打开时不再主动拉取：自动刷新由 SourceRegistry 全局定时器驱动（跟随「自动刷新间隔」+ 每源倍率），
-        // 打开期间的数据到达由 onAutoRefreshTick → rebuildMenuIfOpen 同步；手动刷新走底部刷新按钮
+        // 打开期间的数据到达由 onAutoRefreshTick → rebuildMenuIfOpen 同步；手动刷新走右上角刷新按钮
     }
 
     func menuDidClose(_ menu: NSMenu) {
@@ -1499,49 +1489,95 @@ final class DeepSeekBalanceStatusView: NSView, StatusItemRenderable {
 
 // MARK: - 菜单全局 Header 视图
 
-/// 全局 Header：简化为一行，左侧 App 名，右侧仅保留暂停/继续按钮（手动刷新统一走底部操作行，避免冗余）
+/// 全局 Header：左侧 App 名与更新时间，右侧集中刷新、设置、退出操作。
 struct MenuGlobalHeaderView: View {
     let registry: SourceRegistry
+    let onSettings: () -> Void
+    let onRefresh: () -> Void
+    let onQuit: () -> Void
+    let isRefreshing: Bool
+    let isShuttingDown: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 8) {
-            // 左侧：App 名 + 更新时间（合并为一行）
             HStack(spacing: 6) {
                 Text("Zenmonitor")
                     .font(.subheadline.weight(.semibold))
                 if let updated = registry.latestUpdateTime {
                     Text("· \(relativeTime(updated))")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(MenuPalette.secondary)
                 }
             }
+            .lineLimit(1)
 
             Spacer(minLength: 8)
 
-            // 右侧：操作按钮组
-            HStack(spacing: 8) {
-                // 主源（Zenmux）的暂停/继续按钮
-                if let zenmux = registry.sources.first(where: { $0.sourceID == "zenmux" }) as? ZenmuxAPIService {
-                    Button {
-                        if zenmux.isPaused {
-                            zenmux.resumeAutoRefresh()
-                        } else {
-                            zenmux.pauseAutoRefresh()
-                        }
-                    } label: {
-                        Image(systemName: zenmux.isPaused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 12, weight: .medium))
-                            .frame(width: 20, height: 20)
+            HStack(spacing: 4) {
+                headerButton(
+                    title: "刷新所有监控源",
+                    disabled: isRefreshing || isShuttingDown,
+                    action: onRefresh
+                ) {
+                    if isRefreshing {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(MenuPalette.secondary)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 13, weight: .medium))
                     }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(zenmux.isPaused ? .green : .orange)
-                    .accessibilityLabel(zenmux.isPaused ? "恢复自动刷新" : "暂停自动刷新")
+                }
+
+                headerButton(
+                    title: "打开设置",
+                    disabled: isShuttingDown,
+                    action: onSettings
+                ) {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 13, weight: .medium))
+                }
+
+                Divider()
+                    .frame(width: 1, height: 16)
+                    .padding(.horizontal, 2)
+
+                headerButton(
+                    title: "退出 Zenmonitor",
+                    disabled: isShuttingDown,
+                    action: onQuit
+                ) {
+                    Image(systemName: "power")
+                        .font(.system(size: 13, weight: .medium))
                 }
             }
+            .fixedSize()
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .menuSurface()
+    }
+
+    private func headerButton<Content: View>(
+        title: String,
+        disabled: Bool,
+        action: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        Button(action: action) {
+            content()
+                .foregroundStyle(disabled ? MenuPalette.tertiary : MenuPalette.primary)
+                .frame(width: 28, height: 28)
+                .background(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(MenuPalette.card)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .help(title)
+        .accessibilityLabel(title)
     }
 
     private func relativeTime(_ date: Date) -> String {
@@ -2012,67 +2048,5 @@ struct SourcePlaceholderSection: View {
         }
         .menuCard()
         .menuSurface()
-    }
-}
-
-// MARK: - 菜单底部操作按钮行
-
-struct MenuActionRow: View {
-    let onSettings: () -> Void
-    let onRefresh: () -> Void
-    let onQuit: () -> Void
-    let isRefreshing: Bool
-    let hasAPIKey: Bool
-    let isShuttingDown: Bool
-
-    var body: some View {
-        HStack(spacing: 6) {
-            actionButton(
-                icon: "gearshape",
-                label: "设置",
-                action: onSettings,
-                disabled: isShuttingDown
-            )
-
-            actionButton(
-                icon: "arrow.clockwise",
-                label: isRefreshing ? "刷新中" : "刷新",
-                action: onRefresh,
-                disabled: isRefreshing || isShuttingDown
-            )
-
-            actionButton(
-                icon: "power",
-                label: "退出",
-                action: onQuit,
-                disabled: false
-            )
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .menuSurface()
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(MenuPalette.border)
-                .frame(height: 1)
-        }
-    }
-
-    private func actionButton(icon: String, label: String, action: @escaping () -> Void, disabled: Bool) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: icon)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(disabled ? MenuPalette.tertiary : MenuPalette.primary)
-                .padding(.horizontal, 8)
-                .frame(maxWidth: .infinity, minHeight: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(MenuPalette.card)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .accessibilityLabel(label)
     }
 }
